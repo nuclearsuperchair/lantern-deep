@@ -3,7 +3,7 @@
 
 Configures GitHub repo, GitHub Pages + v* tag rule, release.yml, export_presets.cfg,
 Android signing secrets, GD-Sync secrets, and optional itch.io butler secrets via `gh`.
-Never prints any secret value to stdout or stderr.
+Never prints any secret value to stdout or stderr, and rejects fake/placeholder keys.
 """
 
 from __future__ import annotations
@@ -20,6 +20,9 @@ import secrets
 import shutil
 import subprocess
 import sys
+import urllib.error
+import urllib.request
+import webbrowser
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -30,6 +33,27 @@ GDSYNC_KEYS_CFG = ROOT / "addons" / "GD-Sync" / "keys.cfg"
 PLACEHOLDER_GAME = "my-game"
 PLACEHOLDER_PKG = "com.nicknamegames.mygame"
 PLACEHOLDER_TITLE = "My Game"
+
+FAKE_WORDS = (
+    "fake",
+    "dummy",
+    "placeholder",
+    "example",
+    "changeme",
+    "replace",
+    "your_key",
+    "your-key",
+    "insert",
+    "sample",
+    "notareal",
+    "not-a-real",
+    "testkey",
+    "test_key",
+    "test-key",
+    "todo",
+    "xxxx",
+    "12345678",
+)
 
 
 def run(cmd: list[str], *, input_text: str | None = None, check: bool = False) -> subprocess.CompletedProcess[str]:
@@ -45,6 +69,139 @@ def run(cmd: list[str], *, input_text: str | None = None, check: bool = False) -
 
 def which(name: str) -> str | None:
     return shutil.which(name)
+
+
+def validate_real_key(name: str, value: str, *, min_len: int = 16) -> None:
+    v = value.strip()
+    if len(v) < min_len:
+        raise SystemExit(
+            f"ERROR: {name} looks too short (under {min_len} chars). "
+            "STOP: never use fake or placeholder keys. Have the user get the real key from the website."
+        )
+    if any(ch.isspace() for ch in v):
+        raise SystemExit(
+            f"ERROR: {name} contains spaces or newlines. Copy only the real key value."
+        )
+    low = v.lower()
+    if any(word in low for word in FAKE_WORDS) or len(set(low)) < 5:
+        raise SystemExit(
+            f"ERROR: {name} looks like a fake or placeholder value. "
+            "STOP: never invent keys. Ask the user to paste their real key."
+        )
+
+
+def verify_itch_api_key(api_key: str) -> str:
+    """Verify the itch.io API key live against api.itch.io/profile without printing the key."""
+    req = urllib.request.Request(
+        "https://api.itch.io/profile",
+        headers={"Authorization": api_key, "User-Agent": "game-kit-setup"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            user = (data.get("user") or {}).get("username") or ""
+            if resp.status == 200 and user:
+                return user
+            raise SystemExit("ERROR: itch.io rejected that API key. Create a real key at https://itch.io/user/settings/api-keys.")
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            raise SystemExit(
+                "ERROR: itch.io rejected that API key (invalid key). "
+                "Never use fake keys — create a real key at https://itch.io/user/settings/api-keys."
+            )
+        raise SystemExit(f"ERROR: could not verify itch.io API key (HTTP {e.code}).")
+    except urllib.error.URLError as e:
+        raise SystemExit(f"ERROR: network error while verifying itch.io API key: {e.reason}")
+
+
+def validate_keystore_bytes(ks_bytes: bytes, *, ks_path: Path | None = None, password: str | None = None) -> None:
+    if len(ks_bytes) < 200:
+        raise SystemExit("ERROR: keystore file is too small to be a real Android keystore.")
+    # JKS starts with 0xFEEDFEED; PKCS12 starts with ASN.1 sequence 0x30
+    if not (ks_bytes[:4] == b"\xfe\xed\xfe\xed" or ks_bytes[:1] == b"\x30"):
+        raise SystemExit("ERROR: file does not look like a valid JKS or PKCS12 Android keystore.")
+    if ks_path and password and which("keytool"):
+        res = run(["keytool", "-list", "-keystore", str(ks_path), "-storepass", password])
+        if res.returncode != 0:
+            raise SystemExit("ERROR: keytool could not open that keystore with the given password.")
+
+
+def gui_prompt_fields(
+    title: str,
+    intro: str,
+    fields: list[tuple[str, bool]],
+    *,
+    help_url: str | None = None,
+) -> dict[str, str] | None:
+    """Open a simple native desktop dialog so a kid can paste real keys without using chat or a terminal."""
+    try:
+        import tkinter as tk
+    except Exception:
+        return None
+
+    try:
+        root = tk.Tk()
+    except Exception:
+        return None
+
+    root.title(title)
+    root.resizable(False, False)
+    result: dict[str, str] | None = None
+
+    frame = tk.Frame(root, padx=16, pady=14)
+    frame.pack(fill="both", expand=True)
+
+    tk.Label(frame, text=intro, justify="left", wraplength=440).pack(anchor="w", pady=(0, 10))
+
+    if help_url:
+        btn_row = tk.Frame(frame)
+        btn_row.pack(anchor="w", pady=(0, 10))
+        tk.Button(
+            btn_row,
+            text=f"Open {help_url}",
+            command=lambda: webbrowser.open(help_url),
+        ).pack(side="left")
+
+    entries: dict[str, tk.Entry] = {}
+    for label, secret in fields:
+        tk.Label(frame, text=label).pack(anchor="w", pady=(4, 2))
+        ent = tk.Entry(frame, width=54, show="*" if secret else "")
+        ent.pack(fill="x", pady=(0, 4))
+        entries[label] = ent
+
+    if fields:
+        entries[fields[0][0]].focus_set()
+
+    def on_ok() -> None:
+        nonlocal result
+        result = {label: ent.get().strip() for label, ent in entries.items()}
+        root.destroy()
+
+    def on_cancel() -> None:
+        nonlocal result
+        result = None
+        root.destroy()
+
+    actions = tk.Frame(frame)
+    actions.pack(fill="x", pady=(10, 0))
+    tk.Button(actions, text="Cancel", command=on_cancel, width=10).pack(side="right", padx=(6, 0))
+    tk.Button(actions, text="Save to GitHub", command=on_ok, width=14).pack(side="right")
+
+    root.bind("<Return>", lambda _e: on_ok())
+    root.bind("<Escape>", lambda _e: on_cancel())
+    root.lift()
+    root.attributes("-topmost", True)
+    root.after(200, lambda: root.attributes("-topmost", False))
+    root.mainloop()
+    return result
+
+
+def require_tty_or_abort(what: str, alternative: str) -> None:
+    if not sys.stdin.isatty():
+        raise SystemExit(
+            f"ERROR: cannot prompt for {what} because stdin is not a real terminal. "
+            f"STOP — do NOT pipe fake values. {alternative}"
+        )
 
 
 def gh_user() -> str | None:
@@ -132,6 +289,20 @@ def set_gh_secret(owner: str, repo: str, name: str, value: str) -> None:
     print(f"OK: set GitHub secret {name}")
 
 
+def save_local_gdsync_keys_cfg(pub: str, priv: str) -> None:
+    if not (ROOT / "addons" / "GD-Sync").is_dir():
+        return
+    GDSYNC_KEYS_CFG.write_text(
+        f'[keys]\npublicKey="{pub}"\nprivateKey="{priv}"\n',
+        encoding="utf-8",
+    )
+    try:
+        os.chmod(GDSYNC_KEYS_CFG, 0o600)
+    except OSError:
+        pass
+    print("OK: saved real keys to git-ignored addons/GD-Sync/keys.cfg")
+
+
 def sanitize_slug(text: str) -> str:
     slug = re.sub(r"[^a-zA-Z0-9-]+", "-", text.strip().lower()).strip("-")
     return slug or "my-game"
@@ -210,7 +381,6 @@ def update_project_title(title: str) -> None:
 
 
 def ensure_pages_and_tag_rule(owner: str, repo: str) -> None:
-    # 1. Enable GitHub Pages with GitHub Actions (build_type=workflow)
     res = run(["gh", "api", "-X", "POST", f"repos/{owner}/{repo}/pages", "-f", "build_type=workflow"])
     if res.returncode != 0:
         res2 = run(["gh", "api", "-X", "PUT", f"repos/{owner}/{repo}/pages", "-f", "build_type=workflow"])
@@ -221,15 +391,8 @@ def ensure_pages_and_tag_rule(owner: str, repo: str) -> None:
     else:
         print("OK: GitHub Pages enabled (GitHub Actions)")
 
-    # 2. Ensure github-pages environment accepts custom policies + v* tags
-    env_payload = json.dumps(
-        {
-            "deployment_branch_policy": {
-                "protected_branches": False,
-                "custom_branch_policies": True,
-            }
-        }
-    )
+    # 2. Allow github-pages deployments from PR branches, main/master, and v* tags
+    env_payload = json.dumps({"deployment_branch_policy": None})
     res_env = run(
         [
             "gh",
@@ -244,37 +407,8 @@ def ensure_pages_and_tag_rule(owner: str, repo: str) -> None:
     )
     if res_env.returncode != 0:
         print(f"WARN: could not update github-pages environment: {res_env.stderr.strip()}")
-        return
-
-    pol_res = run(["gh", "api", f"repos/{owner}/{repo}/environments/github-pages/deployment-branch-policies"])
-    has_v_tag = False
-    if pol_res.returncode == 0:
-        try:
-            pols = json.loads(pol_res.stdout).get("branch_policies", [])
-            has_v_tag = any(p.get("name") == "v*" and p.get("type") == "tag" for p in pols)
-        except Exception:
-            pass
-    if has_v_tag:
-        print("OK: github-pages v* tag rule already exists")
-        return
-
-    add_res = run(
-        [
-            "gh",
-            "api",
-            "-X",
-            "POST",
-            f"repos/{owner}/{repo}/environments/github-pages/deployment-branch-policies",
-            "-f",
-            "name=v*",
-            "-f",
-            "type=tag",
-        ]
-    )
-    if add_res.returncode == 0:
-        print("OK: added v* tag rule to github-pages environment")
     else:
-        print(f"WARN: could not add v* tag rule: {add_res.stderr.strip()}")
+        print("OK: github-pages allows deploys from PRs, main/master, and v* tags")
 
 
 def read_bw_item(item_name: str) -> dict:
@@ -289,7 +423,6 @@ def read_bw_item(item_name: str) -> dict:
 
 
 def cmd_check(_args: argparse.Namespace) -> int:
-    ok_all = True
     gh_bin = which("gh")
     user = gh_user()
     origin = git_origin()
@@ -299,14 +432,11 @@ def cmd_check(_args: argparse.Namespace) -> int:
     gdsync = check_gdsync_project()
 
     def line(ok: bool, label: str, detail: str) -> None:
-        nonlocal ok_all
-        if not ok:
-            ok_all = False
         mark = "OK" if ok else "MISSING"
         print(f"[{mark}] {label}: {detail}")
 
     line(bool(gh_bin), "GitHub CLI (gh)", gh_bin or "install from cli.github.com")
-    line(bool(user), "GitHub login", f"signed in as {user}" if user else "run `gh auth login --hostname github.com --git-protocol https --web --scopes workflow`")
+    line(bool(user), "GitHub login", f"signed in as {user}" if user else "run `gh auth login --web`")
     line(bool(gh_repo), "GitHub remote", f"{gh_repo[0]}/{gh_repo[1]}" if gh_repo else "not connected (run --init-repo)")
 
     game_val = rel_env.get("GAME", "")
@@ -329,15 +459,15 @@ def cmd_check(_args: argparse.Namespace) -> int:
                 pass
         line(pages_ok, "GitHub Pages", "GitHub Actions" if pages_ok else "not set to GitHub Actions (run --init-repo)")
 
-        pol_res = run(["gh", "api", f"repos/{owner}/{repo}/environments/github-pages/deployment-branch-policies"])
-        vtag_ok = False
-        if pol_res.returncode == 0:
+        env_res = run(["gh", "api", f"repos/{owner}/{repo}/environments/github-pages"])
+        deploy_ok = False
+        if env_res.returncode == 0:
             try:
-                pols = json.loads(pol_res.stdout).get("branch_policies", [])
-                vtag_ok = any(p.get("name") == "v*" and p.get("type") == "tag" for p in pols)
+                env_data = json.loads(env_res.stdout)
+                deploy_ok = env_data.get("deployment_branch_policy") is None
             except Exception:
                 pass
-        line(vtag_ok, "Pages v* tag rule", "configured" if vtag_ok else "missing (run --init-repo)")
+        line(deploy_ok, "Pages deploy policy", "allows PRs, branches, and tags" if deploy_ok else "restricted (run --init-repo to allow PR + branch + tag deploys)")
 
         sec = list_gh_secrets(owner, repo)
         if sec is None:
@@ -348,7 +478,9 @@ def cmd_check(_args: argparse.Namespace) -> int:
             line(
                 android_have == android_need,
                 "Android signing secrets",
-                "all 3 set" if android_have == android_need else f"missing {', '.join(sorted(android_need - android_have))} (Web/PC still ship without them)",
+                "all 3 set"
+                if android_have == android_need
+                else f"missing {', '.join(sorted(android_need - android_have))} (run --setup-android --generate; Web/PC still ship without them)",
             )
 
             if gdsync["installed"]:
@@ -361,10 +493,15 @@ def cmd_check(_args: argparse.Namespace) -> int:
                 )
                 gds_need = {"GDSYNC_PUBLIC_KEY", "GDSYNC_PRIVATE_KEY"}
                 gds_have = gds_need & sec
+                hint = (
+                    "run --setup-gdsync --from-keys-cfg"
+                    if gdsync["keys_cfg"]
+                    else "run --setup-gdsync --prompt-gui (or paste in Godot Project -> Tools -> GD-Sync first)"
+                )
                 line(
                     gds_have == gds_need,
                     "GD-Sync GitHub secrets",
-                    "both set" if gds_have == gds_need else f"missing {', '.join(sorted(gds_need - gds_have))} (run --setup-gdsync --from-keys-cfg)",
+                    "both set" if gds_have == gds_need else f"missing {', '.join(sorted(gds_need - gds_have))} ({hint})",
                 )
             else:
                 print("[SKIP] GD-Sync: not installed (solo game or before card G5)")
@@ -374,17 +511,20 @@ def cmd_check(_args: argparse.Namespace) -> int:
             if itch_target and has_butler:
                 print(f"[OK] itch.io auto-publish: {itch_target} + BUTLER_API_KEY set")
             elif itch_target or has_butler:
-                print(f"[MISSING] itch.io auto-publish: ITCH_TARGET={itch_target or '(unset)'}, BUTLER_API_KEY={'set' if has_butler else 'missing'}")
+                print(
+                    f"[MISSING] itch.io auto-publish: ITCH_TARGET={itch_target or '(unset)'}, "
+                    f"BUTLER_API_KEY={'set' if has_butler else 'missing'} (run --setup-itch --target <user>/<slug> --prompt-gui)"
+                )
             else:
-                print("[OPTIONAL] itch.io auto-publish: not configured (run --setup-itch to enable)")
+                print("[OPTIONAL] itch.io auto-publish: not configured (run --setup-itch --target <user>/<slug> --prompt-gui to enable)")
 
-    return 0 if ok_all else 0
+    return 0
 
 
 def cmd_init_repo(args: argparse.Namespace) -> int:
     user = gh_user()
     if not user:
-        raise SystemExit("ERROR: GitHub CLI is not signed in. Run `gh auth login --hostname github.com --git-protocol https --web --scopes workflow` first.")
+        raise SystemExit("ERROR: GitHub CLI is not signed in. Run `gh auth login --web` first.")
 
     repo_slug = sanitize_slug(args.repo or ROOT.name)
     title = (args.title or repo_slug.replace("-", " ").title()).strip()
@@ -397,10 +537,8 @@ def cmd_init_repo(args: argparse.Namespace) -> int:
 
     gh_repo = parse_github_repo(git_origin())
     if not gh_repo:
-        # Ensure at least one commit or branch exists before gh repo create --source=.
         res = run(["gh", "repo", "create", repo_slug, "--public", "--source=.", "--remote=origin"])
         if res.returncode != 0:
-            # Repo may already exist on GitHub; attach remote if so.
             chk = run(["gh", "repo", "view", f"{user}/{repo_slug}", "--json", "url"])
             if chk.returncode == 0:
                 url = json.loads(chk.stdout)["url"] + ".git"
@@ -420,7 +558,7 @@ def cmd_init_repo(args: argparse.Namespace) -> int:
 
 def require_repo() -> tuple[str, str]:
     if not gh_user():
-        raise SystemExit("ERROR: GitHub CLI is not signed in. Run `gh auth login --hostname github.com --git-protocol https --web --scopes workflow` first.")
+        raise SystemExit("ERROR: GitHub CLI is not signed in. Run `gh auth login --web` first.")
     gh_repo = parse_github_repo(git_origin())
     if not gh_repo:
         raise SystemExit("ERROR: no GitHub origin remote. Run `--init-repo` first.")
@@ -431,6 +569,7 @@ def cmd_setup_android(args: argparse.Namespace) -> int:
     owner, repo = require_repo()
     alias = args.alias or "mygame"
     ks_bytes: bytes | None = None
+    ks_path_for_check: Path | None = None
     password: str | None = None
 
     if args.bw_item:
@@ -453,14 +592,32 @@ def cmd_setup_android(args: argparse.Namespace) -> int:
         ks_path = Path(args.keystore).expanduser()
         if not ks_path.exists():
             raise SystemExit(f"ERROR: keystore not found: {ks_path}")
+        ks_path_for_check = ks_path
         ks_bytes = ks_path.read_bytes()
         if args.password_file:
             password = Path(args.password_file).expanduser().read_text(encoding="utf-8").strip()
+        elif args.prompt_gui:
+            vals = gui_prompt_fields(
+                "Android Keystore Password",
+                f"Enter the password for {ks_path.name} (from Bitwarden). It goes straight to GitHub Secrets.",
+                [("Keystore password", True)],
+            )
+            if not vals:
+                raise SystemExit("CANCELLED: no Android keystore password entered.")
+            password = vals["Keystore password"]
         else:
+            require_tty_or_abort(
+                "Android keystore password",
+                "Pass --prompt-gui or --password-file <path>.",
+            )
             password = getpass.getpass("Android keystore password: ").strip()
     elif args.generate:
         if not which("keytool"):
-            raise SystemExit("ERROR: `keytool` (Java 17+) is not on PATH. Install Java or pass --keystore / --bw-item.")
+            raise SystemExit(
+                "ERROR: `keytool` (Java 17+) is not on PATH. Install Java 17 "
+                "(Windows: `winget install EclipseAdoptium.Temurin.17.JDK`, macOS: `brew install openjdk@17`, "
+                "Linux: install `java-17-openjdk-headless`) or pass --keystore / --bw-item."
+            )
         backup_dir = Path.home() / ".local" / "share" / "game-kit-keys" / repo
         backup_dir.mkdir(parents=True, exist_ok=True)
         try:
@@ -470,7 +627,7 @@ def cmd_setup_android(args: argparse.Namespace) -> int:
         ks_path = backup_dir / "release.keystore"
         pw_path = backup_dir / "keystore-password.txt"
         if ks_path.exists():
-            raise SystemExit(f"ERROR: {ks_path} already exists. Pass --keystore {ks_path} instead of --generate.")
+            raise SystemExit(f"ERROR: {ks_path} already exists. Pass --keystore {ks_path} --password-file {pw_path}.")
         password = secrets.token_urlsafe(24)
         res = run(
             [
@@ -503,8 +660,9 @@ def cmd_setup_android(args: argparse.Namespace) -> int:
             os.chmod(pw_path, 0o600)
         except OSError:
             pass
+        ks_path_for_check = ks_path
         ks_bytes = ks_path.read_bytes()
-        print(f"OK: generated release keystore outside repo: {ks_path}")
+        print(f"OK: generated real release keystore outside repo: {ks_path}")
         print(f"IMPORTANT: back up {ks_path} and {pw_path} to Bitwarden + USB, then delete {backup_dir}.")
     else:
         raise SystemExit("ERROR: pass one of --generate, --keystore <path>, or --bw-item <name>.")
@@ -512,6 +670,7 @@ def cmd_setup_android(args: argparse.Namespace) -> int:
     if not ks_bytes or not password:
         raise SystemExit("ERROR: missing keystore data or password.")
 
+    validate_keystore_bytes(ks_bytes, ks_path=ks_path_for_check, password=password)
     b64 = base64.b64encode(ks_bytes).decode("ascii")
     set_gh_secret(owner, repo, "ANDROID_KEYSTORE_B64", b64)
     set_gh_secret(owner, repo, "ANDROID_KEY_ALIAS", alias)
@@ -527,8 +686,8 @@ def cmd_setup_gdsync(args: argparse.Namespace) -> int:
     if args.from_keys_cfg:
         if not GDSYNC_KEYS_CFG.exists():
             raise SystemExit(
-                "ERROR: addons/GD-Sync/keys.cfg not found. Paste the keys in Godot "
-                "(Project -> Tools -> GD-Sync -> Save) first."
+                "ERROR: addons/GD-Sync/keys.cfg not found. Paste the real keys in Godot "
+                "(Project -> Tools -> GD-Sync -> Save) or run with --prompt-gui."
             )
         cfg = configparser.ConfigParser()
         cfg.read(GDSYNC_KEYS_CFG, encoding="utf-8")
@@ -539,12 +698,37 @@ def cmd_setup_gdsync(args: argparse.Namespace) -> int:
         fields = {f.get("name", "").lower(): f.get("value", "") for f in item.get("fields") or []}
         pub = fields.get("publickey") or fields.get("public_key") or fields.get("gdsync_public_key") or ""
         priv = fields.get("privatekey") or fields.get("private_key") or fields.get("gdsync_private_key") or ""
+    elif args.prompt_gui:
+        vals = gui_prompt_fields(
+            "GD-Sync API Keys",
+            "1. Sign in at gd-sync.com (in your normal browser) -> your game -> API Keys -> Create.\n"
+            "2. Save both keys in Bitwarden.\n"
+            "3. Paste the real Public Key and Private Key below. They go straight to Godot and GitHub Secrets (never chat).",
+            [("GD-Sync Public Key", False), ("GD-Sync Private Key", True)],
+            help_url="https://www.gd-sync.com/login",
+        )
+        if vals is None:
+            secrets_url = f"https://github.com/{owner}/{repo}/settings/secrets/actions/new"
+            raise SystemExit(
+                "CANCELLED or no GUI display available. "
+                f"Paste real keys in Godot (Project -> Tools -> GD-Sync -> Save) then run --setup-gdsync --from-keys-cfg, "
+                f"or add GDSYNC_PUBLIC_KEY and GDSYNC_PRIVATE_KEY at {secrets_url}."
+            )
+        pub = vals["GD-Sync Public Key"]
+        priv = vals["GD-Sync Private Key"]
     else:
+        require_tty_or_abort(
+            "GD-Sync keys",
+            "Use --prompt-gui (opens a desktop paste box for the kid) or have the kid paste into Godot (Project -> Tools -> GD-Sync -> Save) and run --from-keys-cfg.",
+        )
         pub = getpass.getpass("GD-Sync Public Key: ").strip()
         priv = getpass.getpass("GD-Sync Private Key: ").strip()
 
-    if not pub or not priv:
-        raise SystemExit("ERROR: both GD-Sync Public Key and Private Key are required.")
+    validate_real_key("GDSYNC_PUBLIC_KEY", pub, min_len=16)
+    validate_real_key("GDSYNC_PRIVATE_KEY", priv, min_len=16)
+
+    if args.prompt_gui or args.bw_item:
+        save_local_gdsync_keys_cfg(pub, priv)
 
     set_gh_secret(owner, repo, "GDSYNC_PUBLIC_KEY", pub)
     set_gh_secret(owner, repo, "GDSYNC_PRIVATE_KEY", priv)
@@ -561,9 +745,6 @@ def cmd_setup_itch(args: argparse.Namespace) -> int:
     if "/" not in target:
         raise SystemExit("ERROR: --target must look like <itch-username>/<game-slug>")
 
-    update_release_yml(itch_target=target)
-    print(f"OK: set ITCH_TARGET={target} in .github/workflows/release.yml")
-
     api_key = ""
     if args.bw_item:
         item = read_bw_item(args.bw_item)
@@ -571,14 +752,40 @@ def cmd_setup_itch(args: argparse.Namespace) -> int:
         api_key = fields.get("butler_api_key") or fields.get("api_key") or (item.get("login") or {}).get("password") or ""
     elif args.key_file:
         api_key = Path(args.key_file).expanduser().read_text(encoding="utf-8").strip()
+    elif args.prompt_gui:
+        vals = gui_prompt_fields(
+            "itch.io API Key (butler)",
+            "1. Open itch.io/user/settings/api-keys in your normal browser and click Generate new API key.\n"
+            "2. Save it in Bitwarden.\n"
+            "3. Paste the real API key below. It is verified with itch.io and saved straight to GitHub Secrets (never chat).",
+            [("itch.io API key", True)],
+            help_url="https://itch.io/user/settings/api-keys",
+        )
+        if vals is None:
+            secrets_url = f"https://github.com/{owner}/{repo}/settings/secrets/actions/new"
+            raise SystemExit(
+                f"CANCELLED or no GUI display available. Add BUTLER_API_KEY at {secrets_url} "
+                "or run --setup-itch interactively in a terminal."
+            )
+        api_key = vals["itch.io API key"]
     else:
+        require_tty_or_abort(
+            "itch.io API key",
+            "Use --prompt-gui (opens a desktop paste box for the kid) or --bw-item <name>.",
+        )
         api_key = getpass.getpass("itch.io API key (from itch.io/user/settings/api-keys): ").strip()
 
-    if not api_key:
-        raise SystemExit("ERROR: empty BUTLER_API_KEY.")
+    validate_real_key("BUTLER_API_KEY", api_key, min_len=20)
+    itch_user = verify_itch_api_key(api_key)
+    print(f"OK: verified real itch.io API key (account: {itch_user})")
 
+    update_release_yml(itch_target=target)
+    print(f"OK: set ITCH_TARGET={target} in .github/workflows/release.yml")
     set_gh_secret(owner, repo, "BUTLER_API_KEY", api_key)
-    print(f"OK: next `ship` will auto-publish Web, Windows, Linux, and Android to https://{target.split('/')[0]}.itch.io/{target.split('/')[1]}")
+    print(
+        f"OK: next `ship` will auto-publish Web, Windows, Linux, and Android to "
+        f"https://{target.split('/')[0]}.itch.io/{target.split('/')[1]}"
+    )
     return 0
 
 
@@ -588,8 +795,8 @@ def main() -> int:
     g.add_argument("--check", action="store_true", help="Check GitHub, Pages, Android, GD-Sync, and itch.io readiness.")
     g.add_argument("--init-repo", action="store_true", help="Customize starter files, create public GitHub repo, enable Pages + v* tag rule.")
     g.add_argument("--setup-android", action="store_true", help="Set ANDROID_* GitHub Secrets from --generate, --keystore, or --bw-item.")
-    g.add_argument("--setup-gdsync", action="store_true", help="Set GDSYNC_* GitHub Secrets from --from-keys-cfg, --bw-item, or hidden prompt.")
-    g.add_argument("--setup-itch", action="store_true", help="Configure ITCH_TARGET in release.yml and set BUTLER_API_KEY secret.")
+    g.add_argument("--setup-gdsync", action="store_true", help="Set GDSYNC_* GitHub Secrets from --from-keys-cfg, --prompt-gui, or --bw-item.")
+    g.add_argument("--setup-itch", action="store_true", help="Verify itch.io API key, set ITCH_TARGET in release.yml, and set BUTLER_API_KEY secret.")
 
     p.add_argument("--repo", help="GitHub repo slug (for --init-repo).")
     p.add_argument("--title", help="Game display title (for --init-repo).")
@@ -599,7 +806,8 @@ def main() -> int:
     p.add_argument("--keystore", help="Path to an existing Android release.keystore.")
     p.add_argument("--alias", default="mygame", help="Android keystore alias (default: mygame).")
     p.add_argument("--password-file", help="Path to a file containing the Android keystore password.")
-    p.add_argument("--from-keys-cfg", action="store_true", help="Read GD-Sync keys from local addons/GD-Sync/keys.cfg.")
+    p.add_argument("--from-keys-cfg", action="store_true", help="Read real GD-Sync keys from local addons/GD-Sync/keys.cfg.")
+    p.add_argument("--prompt-gui", action="store_true", help="Open a native desktop pop-up so the kid can paste real keys safely.")
     p.add_argument("--key-file", help="Path to a file containing BUTLER_API_KEY.")
     p.add_argument("--bw-item", help="Bitwarden item name (requires `bw` CLI and BW_SESSION).")
 
