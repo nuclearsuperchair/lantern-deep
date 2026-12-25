@@ -10,7 +10,7 @@ You do every git step. The kid only says "go" and clicks **Allow** on each pop-u
 ## 0. Automatic preflight (run before tagging)
 Run `python3 tools/setup_release.py --check` (on Windows `py tools/setup_release.py --check`). Fix any `[MISSING]` line automatically — the kid only clicks **Allow** on pop-ups, never edits YAML or GitHub Settings by hand:
 
-1. **GitHub login missing:** run `gh auth login --web` (kid signs in with GitHub from Bitwarden in their normal browser).
+1. **GitHub login missing:** run `gh auth login --hostname github.com --git-protocol https --web --scopes workflow`, then `gh auth setup-git` (without the `workflow` scope, GitHub refuses the build file) (kid signs in with GitHub from Bitwarden in their normal browser).
 2. **No GitHub remote, placeholders (`GAME: my-game`, `com.nicknamegames.mygame`), or GitHub Pages / `v*` rule missing:** run:
    `python3 tools/setup_release.py --init-repo --repo <repo-slug> --title "<Game Title>"`
    This updates `release.yml`, `export_presets.cfg`, and `project.godot`, creates the public GitHub repo, enables GitHub Pages (**GitHub Actions**), and adds the `v*` tag rule.
@@ -24,6 +24,8 @@ Run `python3 tools/setup_release.py --check` (on Windows `py tools/setup_release
 5. **itch.io (optional):** if the kid wants automatic itch.io publishing on every `ship`, run section 5 before pushing the tag.
 
 Remember to stage `.github/workflows/release.yml`, `export_presets.cfg`, and `project.godot` in step 3 if `--init-repo` or `--setup-itch` updated them.
+
+Pages must be on **before** the tag. If `--check` says Pages or the `v*` rule is missing after the first push, run `--init-repo` again. If GitHub refuses that, the kid clicks: **Settings → Pages → Source: GitHub Actions**, then **Settings → Environments → github-pages → Selected branches and tags → add a Tag rule `v*`**.
 
 ## 1. Ready?
 1. `git status`. Nothing changed and no new commits since the last tag? Say "Nothing new to ship." Stop.
@@ -57,7 +59,10 @@ After `go`:
 1. `git add` the changed files by name. Never `git add -A`. Never add secrets (`keys.cfg`, `*.keystore`).
 2. `git commit -m "v1.2.1: <one line>"`. Lines in this version with `(#N)`? Add one more `-m "Fixes #N"` for each, so GitHub closes those issues. Nothing left to commit (save points have it all)? Use `git commit --allow-empty` with the same messages.
 3. `git tag v1.2.1 -m "v1.2.1"` (exactly this form, so the pop-up matches)
-4. `git push`, then `git push origin v1.2.1`
+4. `git push` (the very first push of a new repo: `git push -u origin HEAD`), then `git push origin v1.2.1`
+5. Check that it arrived: `git ls-remote --tags origin` must list the version. "Everything up-to-date" can hide a failed push.
+
+GitHub itself refuses the tag (`403`, common in cloud sessions)? The kid makes it in the browser: repo page → **Releases → Draft a new release → Choose a tag** → type `v1.2.1` → **Create new tag** → **Publish release**. That starts the same builds.
 
 A command was denied? Do not try another form of it. Say once: "That pop-up needs a click on **Allow**. Say go when you're ready." Do not retry until the kid answers. Never ask the kid to do the git steps by hand, or a parent to change a setting. Never ask for Allow on a command that is not in this list.
 

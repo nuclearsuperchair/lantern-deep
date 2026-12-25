@@ -306,7 +306,7 @@ def cmd_check(_args: argparse.Namespace) -> int:
         print(f"[{mark}] {label}: {detail}")
 
     line(bool(gh_bin), "GitHub CLI (gh)", gh_bin or "install from cli.github.com")
-    line(bool(user), "GitHub login", f"signed in as {user}" if user else "run `gh auth login --web`")
+    line(bool(user), "GitHub login", f"signed in as {user}" if user else "run `gh auth login --hostname github.com --git-protocol https --web --scopes workflow`")
     line(bool(gh_repo), "GitHub remote", f"{gh_repo[0]}/{gh_repo[1]}" if gh_repo else "not connected (run --init-repo)")
 
     game_val = rel_env.get("GAME", "")
@@ -384,7 +384,7 @@ def cmd_check(_args: argparse.Namespace) -> int:
 def cmd_init_repo(args: argparse.Namespace) -> int:
     user = gh_user()
     if not user:
-        raise SystemExit("ERROR: GitHub CLI is not signed in. Run `gh auth login --web` first.")
+        raise SystemExit("ERROR: GitHub CLI is not signed in. Run `gh auth login --hostname github.com --git-protocol https --web --scopes workflow` first.")
 
     repo_slug = sanitize_slug(args.repo or ROOT.name)
     title = (args.title or repo_slug.replace("-", " ").title()).strip()
@@ -420,7 +420,7 @@ def cmd_init_repo(args: argparse.Namespace) -> int:
 
 def require_repo() -> tuple[str, str]:
     if not gh_user():
-        raise SystemExit("ERROR: GitHub CLI is not signed in. Run `gh auth login --web` first.")
+        raise SystemExit("ERROR: GitHub CLI is not signed in. Run `gh auth login --hostname github.com --git-protocol https --web --scopes workflow` first.")
     gh_repo = parse_github_repo(git_origin())
     if not gh_repo:
         raise SystemExit("ERROR: no GitHub origin remote. Run `--init-repo` first.")
