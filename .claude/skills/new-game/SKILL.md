@@ -10,6 +10,12 @@ Use the gate in `game-plan` section 3: teach → plan → quiz (hints, never the
 ## 0. First run
 No `DESIGN.md`? Do the first run in `AGENTS.md`. It uses the `doctor` skill.
 
+## 0b. Start from a finished demo
+The kid wants to publish or change a demo instead of starting new?
+1. The kid made it, or has the maker's permission? No, or not sure → stop, and help them ask. A public repo with no license is not free to republish.
+2. Clone the demo into a temp folder outside this one. Run `python3 tools/import_demo.py <demo-folder> --owner <user> --repo <slug>` (on Windows `py`). It keeps the kit files, so the copy gets its own Android app ID. Do not copy by hand.
+3. Start `CHANGELOG.md` at `v0.1.0`. Skip card G1: `DESIGN.md` came with the demo. Then run the `doctor` checks and use `ship`.
+
 ## 1. The idea
 - A copy of a real game ("a … clone")? Say **Not possible here**: we can't copy its name, characters, art, map, or music. Name the parts of the genre we can make. Offer an original game with those parts.
 - Too big (open world, MMO, 100 players)? Offer a small version that fits the budget.
@@ -58,7 +64,7 @@ Some steps need the kid's hands in Godot. Say exactly where to click. Then stop 
 - 2-instance test: Debug → Customize Run Instances → Enable Multiple Instances → 2 → F5.
 - After your edits, Godot may ask "Reload from disk?". Tell the kid once: click **Reload**.
 - G7, before the first ship: automatic GitHub + Android + itch.io setup via `tools/setup_release.py`. Assume the kid uses **Bitwarden** for logins/keys and a **normal desktop browser** for sign-ins. Run `python3 tools/setup_release.py --check` first, then fix only what is `[MISSING]` (kid clicks **Allow** on pop-ups):
-  1. **Not signed in to `gh`:** run `gh auth login --web` so the kid signs in once in their browser.
+  1. **Not signed in to `gh`:** run `gh auth login --hostname github.com --git-protocol https --web --scopes workflow`, then `gh auth setup-git`, so the kid signs in once in their browser.
   2. **Repo, placeholders, Pages, or `v*` tag rule missing:** run `python3 tools/setup_release.py --init-repo --repo <slug> --title "<Game Title>"`. This configures `release.yml`, `export_presets.cfg`, `project.godot`, creates the public GitHub repo, enables GitHub Pages (**GitHub Actions**), and adds the `v*` tag rule.
   3. **Android signing secrets missing:** ask "Set up Android phone builds now, or ship Web + PC first?"
      - Now → run `python3 tools/setup_release.py --setup-android --generate` (or `--bw-item <item>` / `--keystore <path>`). Remind the kid/parent to save the backup keystore from `~/.local/share/game-kit-keys/<repo>/` into Bitwarden + USB and then delete that backup folder.

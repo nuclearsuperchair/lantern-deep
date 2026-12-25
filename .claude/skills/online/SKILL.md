@@ -46,6 +46,8 @@ Give one step, wait for `done`, then the next. Say exactly where to click.
 - Do not read `keys.cfg`. Check only that it exists.
 - `git status` shows `keys.cfg`? Stop. `.gitignore` is wrong; it is a parent fix.
 
+Faster, with no Godot step: the kid adds both keys straight on GitHub, **Settings → Secrets and variables → Actions → New repository secret**, one for each name. Do this before the tag. A build made earlier has no keys.
+
 ## 4. Room test (after the ship builds, about 10 minutes)
 1. The kid opens the web link (Ctrl+Shift+R once) and clicks **Host**. They read the 4-digit code.
 2. A friend (or the kid's phone or PC download) clicks **Join** and types the code.
